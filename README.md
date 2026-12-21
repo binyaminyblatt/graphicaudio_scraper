@@ -53,16 +53,18 @@ The PHP API loads these JSON files (cached locally or via APCu), and exposes end
 
 ### ✅ Requirements
 
-- Node.js 20
+- Node.js 22
 - `npm i`
 
 ### 📁 Files
 
-| File           | Purpose                               |
-|----------------|---------------------------------------|
-| `index.js`     | Scrapes entire GraphicAudio catalog   |
-| `urls.json`    | Cached product URLs (improves resume) |
-| `results.json` | Output metadata JSON from scraping    |
+| File              | Purpose                                              |
+| ----------------- | ---------------------------------------------------- |
+| `index.js`        | Scrapes entire GraphicAudio catalog                  |
+| `audibleAsin.js`  | Looks up Audible ASINs by ISBN-13 / ISBN-10          |
+| `backfill_asin.js`| Standalone worker to backfill missing ASINs          |
+| `urls.json`       | Cached product URLs (improves resume)                |
+| `results.json`    | Output metadata JSON from scraping                   |
 
 ### ▶️ Run
 
@@ -81,6 +83,7 @@ The script will:
 
 - Resumable scraping — will not duplicate previously scraped entries
 - Cleans ISBN, title, series numbering, etc.
+- Automatically looks up Audible ASINs by ISBN for newly scraped entries (with a separate biweekly `backfill_asin.js` workflow for missing entries)
 - Detects multipart episodes (example: `4.5` from `4 : Rhythm of War (5 of 6)`)
 - Saves covers only when valid (ignores `tempcover.jpg`)
 
@@ -101,6 +104,7 @@ The script will:
   "author": "Elizabeth Peters",
   "releaseDate": "2025-11-17T00:00:00.000Z",
   "isbn": "9798896520030",
+  "asin": "B0...",
   "genre": "Mystery",
   "description": "The 1895-96 season promises to be an exceptional one ...",
   "copyright": "Copyright © 1986 Elizabeth Peters. All rights reserved...",
@@ -123,7 +127,7 @@ This project also includes a secondary scraper that pulls **archived GraphicAudi
 
 ### ✅ Requirements
 
-- Node.js 20
+- Node.js 22
 - `npm i` (same dependencies as the primary scraper)
 
 ### 📁 Files
@@ -374,12 +378,12 @@ Once cached, they serve instantly without hitting GraphicAudio again.
 
 ---
 
-### ⚠️ ASIN Note
+### ℹ️ ASIN Lookup
 
-- **ASINs are not available on the GraphicAudio website.**
-  The scraper cannot retrieve them directly from GraphicAudio pages.
-- If you want ASINs, you must **manually match** GraphicAudio titles with Audible or another source.
-- Once you add an ASIN to a product entry in `results.json`, the PHP API can serve it via:
+- **ASINs are not listed on the GraphicAudio website**, so `index.js` (via `audibleAsin.js`) automatically queries Audible's catalog API by ISBN-13 (with an ISBN-10 fallback for `978`-prefixed ISBNs) for newly scraped entries.
+- A separate scheduled worker (`backfill_asin.js`, running twice a month via `.github/workflows/backfill_asin.yml`) checks existing `results.json` entries that are still missing an `asin` without pinging Audible daily for titles not yet on Audible.
+- Direct-store exclusives or editions whose Audible ISBN differs may still omit `asin`; you can still add or override an `asin` manually in `results.json` if needed.
+- Once an `asin` is present in `results.json`, the PHP API serves it via:
 
 ```txt
 /asin/{asin}
@@ -403,7 +407,7 @@ Once cached, they serve instantly without hitting GraphicAudio again.
   "author": "Elizabeth Peters",
   "releaseDate": "2025-11-17T00:00:00.000Z",
   "isbn": "9798896520030",
-  "asin": "B08EXAMPLE",        // <- Add this manually
+  "asin": "B08EXAMPLE",        // <- Automatically populated when matched on Audible (or added manually)
   "genre": "Mystery",
   "description": "The 1895-96 season promises to be an exceptional one ...",
   "copyright": "Copyright © 1986 Elizabeth Peters. All rights reserved...",

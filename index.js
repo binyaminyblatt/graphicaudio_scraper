@@ -2,6 +2,7 @@ import axios from "axios";
 import * as cheerio from "cheerio";
 import fs from "fs";
 import {getFilteredUrls} from "./SitemapUrls.js";
+import {lookupAsinByIsbn} from "./audibleAsin.js";
 
 
 const urlsFile = "./urls.json";
@@ -63,13 +64,14 @@ async function scrapeProduct(url) {
   const isbnRaw = $(".product-isbn").text().trim();
   const isbn = cleanISBN(isbnRaw);
   const rawTitle = cleanText($(".episode-name").text());
-  const cover = $(".gallery-placeholder__image").attr("src") || null;
-  if (cover.endsWith("tempcover.jpg")) {
+  let cover = $(".gallery-placeholder__image").attr("src") || null;
+  if (cover && cover.endsWith("tempcover.jpg")) {
     cover = null;
   }
   const { seriesEpisodeNumber, episodeTitle, episodePart, totalParts, episodeCode } = parseEpisodeTitle(rawTitle);
+  const asin = await lookupAsinByIsbn(isbn);
 
-  return {
+  const product = {
     link: url,
     cover: cover,
     seriesName: cleanText($(".series-name").text()),
@@ -94,6 +96,12 @@ async function scrapeProduct(url) {
       ),
     ],
   };
+
+  if (asin) {
+    product.asin = asin;
+  }
+
+  return product;
 }
 
 /** Get or cache product URLs */

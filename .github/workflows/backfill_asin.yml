@@ -1,0 +1,66 @@
+name: Backfill missing Audible ASINs
+
+on:
+  workflow_dispatch:        # allow manual run
+  schedule:
+    - cron: "0 4 1,15 * *"  # run twice a month (1st and 15th at 04:00 UTC)
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-results-json
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ASIN backfill
+        run: |
+          echo "🔎 Starting Audible ASIN backfill..."
+          node backfill_asin.js
+
+      - name: Commit and push changes
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ -n "$(git status --porcelain results.json)" ]]; then
+            git add results.json
+            git commit -m "Automated ASIN backfill: $(date -u '+%Y-%m-%d %H:%M:%S')" || echo "No changes to commit"
+            git push
+          else
+            echo "No new ASINs — nothing to commit"
+          fi
+
+      - name: Trigger server refresh (optional)
+        if: success()
+        run: |
+          if [[ -n "${{ secrets.REFRESH_URL }}" ]]; then
+            echo "📬 Triggering server refresh..."
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X PUT "${{ secrets.REFRESH_URL }}" || echo "000")
+
+            if [[ "$STATUS" -eq 200 ]]; then
+              echo "✅ Server refresh successful"
+            else
+              echo "⚠️ Server refresh failed, HTTP $STATUS — continuing workflow"
+            fi
+          else
+            echo "REFRESH_URL not set — skipping server refresh"
+          fi

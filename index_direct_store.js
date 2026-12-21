@@ -62,8 +62,8 @@ async function scrapeProduct(url) {
   const isbnRaw = $(".product-isbn").text().trim();
   const isbn = cleanISBN(isbnRaw);
   const rawTitle = cleanText($(".episode-name").text());
-  const cover = $(".gallery-placeholder__image").attr("src") || null;
-  if (cover.endsWith("tempcover.jpg")) {
+  let cover = $(".gallery-placeholder__image").attr("src") || null;
+  if (cover && cover.endsWith("tempcover.jpg")) {
     cover = null;
   }
   const { seriesEpisodeNumber, episodeTitle, episodePart, totalParts, episodeCode } = parseEpisodeTitle(rawTitle);
