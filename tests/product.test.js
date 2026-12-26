@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { archiveCatalogItems, extractProduct, normalizeIsbn } from "../product.js";
+import { archiveCatalogItems, extractProduct, loadArchivedProduct, normalizeIsbn } from "../product.js";
 
 const liveUrl = "https://example.test/the-glass-harbor.html";
 const replay = "https://web.archive.org/web/20140102030405";
@@ -41,7 +41,7 @@ test("modern source order, all job tokens, multi-role credits and legacy cast", 
 
   assert.equal(product.title, "The Glass Harbor");
   assert.equal(product.seriesPosition, "3.1");
-  assert.equal(product.episodeNumber, 3.1);
+  assert.equal(product.episodeNumber, null);
   assert.equal(product.episodeCode, null);
   assert.equal(product.episodePart, "2");
   assert.equal(product.totalParts, "3");
@@ -88,6 +88,52 @@ test("missing and malformed source signals cannot invent parts, dates, narrators
   assert.deepEqual(taggedRoles.credits, [credit(0, "performer", "Alex Grey", { characters: ["Salt, Wind and Rain", "The Caller"] })]);
 });
 
+test("legacy inline series prefixes preserve titles, ordinals and parts without treating years as ordinals", () => {
+  const cases = [
+    ["Brush Country 1: Barbed Wire", "Stand-Alone Title", "Barbed Wire", "1", 1, "1.1", undefined],
+    ["Hawk and Fisher 2: Winner Takes All (2 of 3)", "Forest Kingdom Saga", "Winner Takes All", "2", 2, "2.2", 2],
+    ["Ms. Marvel Volume 3: Turn the Tide", "Unrelated Label", "Turn the Tide", "3", 3, "3.1", undefined],
+    ["Harbor Tales: Open Water 4: Low Tide", "Harbor Tales: Open Water", "Low Tide", "4", 4, "4.1", undefined],
+    ["Episode number 003 : Spring Tide", "Harbor Tales", "Spring Tide", "003", 3, "3.1", undefined],
+    ["Harbor Tales 3.10: High Tide (3 of 4)", "Alternate Label", "High Tide", "3.10", null, null, 3],
+    ["Harbor Tales 3.00000000000000001: High Tide", "Alternate Label", "High Tide", "3.00000000000000001", null, "3.00000000000000001", undefined],
+    ["The Year 2024: The Turning", "Stand-Alone Title", "The Year 2024: The Turning", undefined, null, null, undefined],
+    ["1984: A Novel", "Stand-Alone Title", "1984: A Novel", undefined, null, null, undefined],
+  ];
+  for (const [rawtitle, seriesName, title, seriesPosition, episodeNumber, episodeCode, partNumber] of cases) {
+    const { product } = live(`<div class="series-name">${seriesName}</div><div class="episode-name">${rawtitle}</div>`);
+    assert.deepEqual(
+      [product.rawtitle, product.seriesName, product.title, product.seriesPosition, product.episodeNumber, product.episodeCode, product.partNumber],
+      [rawtitle, seriesName, title, seriesPosition, episodeNumber, episodeCode, partNumber], rawtitle,
+    );
+  }
+});
+
+test("indented ISBN labels retain the valid product identifier", () => {
+  assert.equal(normalizeIsbn("\n  ISBN #: 979-0-000000-01-8\n"), "9790000000018");
+  const { product, report } = live(`<div class="episode-name">High Tide</div>
+    <div class="product-isbn"><span aria-hidden="true">
+      ISBN #: 979-0-000000-01-8
+    </span><span class="screen-readers-only">ISBN #: 9 7 9 0 0 0 0 0 0 0 0 1 8</span></div>`);
+  assert.equal(product.isbn, "9790000000018");
+  assert.deepEqual(product.isbnSource, { type: "product_page", url: liveUrl });
+  assert.deepEqual(report.issues, []);
+});
+
+test("explicit narration applies to all pairs within the narrated clause, not the following cast", () => {
+  const lineup = `<a href="?actor=alex">Alex Grey</a> as Nyx, <a href="?actor=bea">Bea Yu</a> as Bell with Jo Park as Rain and Wind`;
+  const expected = [credit(0, "performer", "Alex Grey", { characters: ["Nyx"], narrator: true }),
+    credit(0, "performer", "Bea Yu", { characters: ["Bell"], narrator: true }),
+    credit(0, "performer", "Jo Park", { characters: ["Rain", "Wind"] })];
+  const inline = starring(`Narrated by ${lineup}`);
+  assert.deepEqual(inline.credits, expected);
+  assert.deepEqual(inline.creditReview, []);
+  const labelled = live(`<h1 class="episode-name">Test</h1><div class="additional-attributes-wrapper">
+    <div class="attribute"><span class="attribute-label">Narrated by</span><div class="attribute-value">${lineup}</div></div></div>`).product;
+  assert.deepEqual(labelled.credits, expected);
+  assert.deepEqual(labelled.creditReview, []);
+});
+
 test("archive table preserves rows and historical cast projection separately", () => {
   const { product, report } = archived(`<div class="episode-name">2 : Dusklight (2 of 2)</div>
     <table id="product-attribute-specs-table">
@@ -109,6 +155,42 @@ test("archive table preserves rows and historical cast projection separately", (
   assert.deepEqual(unlabelled.cast, ["Jo Park as Rain"]);
   assert.deepEqual(unlabelled.credits, []);
   assert.deepEqual(unlabelled.creditRows, [{ label: "", text: "Jo Park as Rain" }]);
+});
+
+test("archive table credits do not require the linked capture", async () => {
+  const html = `<div class="episode-name">2 : Dusklight</div><table id="product-attribute-specs-table">
+    <tr><th>Format</th><td>Download</td></tr><tr><th>Starring</th><td>Jo Park as Rain</td></tr></table>
+    <a href="/credits-honor.aspx" title="Cast and Production Credits">Credit details</a>`;
+  const { product, report, needsLinkedCredits } = archived(html);
+  assert.equal(needsLinkedCredits, false);
+  assert.equal(report.creditStatus, "observed");
+  assert.deepEqual(report.issues, []);
+  assert.deepEqual(product.cast, ["Jo Park as Rain"]);
+  const loaded = await loadArchivedProduct(archiveUrl, async url => {
+    assert.equal(url, archiveUrl);
+    return { data: html };
+  });
+  assert.deepEqual(loaded.credits, [credit(0, "performer", "Jo Park", { characters: ["Rain"] })]);
+  const withUnusableOptional = archived(html, "<p>No credits in this capture.</p>");
+  assert.equal(withUnusableOptional.report.creditStatus, "observed");
+  assert.deepEqual(withUnusableOptional.report.issues, []);
+});
+
+test("a transient required archive credit failure rejects the load and allows a later success", async () => {
+  const html = fixture("archive-product.html");
+  const creditsUrl = `${replay}/http://example.test/credits-honor.aspx`;
+  const failure = new Error("HTTP 503");
+  let creditLoads = 0;
+  const get = async url => {
+    if (url === archiveUrl) return { data: html };
+    assert.equal(url, creditsUrl);
+    if (creditLoads++ === 0) throw failure;
+    return { data: fixture("archive-credits.html") };
+  };
+  await assert.rejects(loadArchivedProduct(archiveUrl, get), error => error === failure);
+  const product = await loadArchivedProduct(archiveUrl, get);
+  assert.equal(product.creditsSourceUrl, creditsUrl);
+  assert.deepEqual(product.credits.map(({ name }) => name), ["Alex Grey", "Jo Park", "Alex Grey"]);
 });
 
 test("archive linked credit capture handles inline markup, named parts and missing auxiliary input", () => {

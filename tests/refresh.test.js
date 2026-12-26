@@ -38,6 +38,7 @@ test("preview, apply and reapply change only selected records and drop an ISBN-d
   const failed = { link: "https://example.test/failed.html", rawtitle: "Unavailable product", cast: ["Old cast"] };
   const collision = { link: "https://example.test/other-edition.html", isbn: "9790000000018", cast: [] };
   const h = harness(t, [unrelated, { link, rawtitle: originalTitle, isbn: unrelated.isbn, asin: unrelated.asin,
+    asinSource: { type: "isbn_lookup", isbn: unrelated.isbn, provider: "audible" },
     cast: ["Legacy token"], releaseDate: "2023-12-31T22:00:00.000Z", custom: { keep: [1, 2] } }, failed, collision]);
   const entries = [{ link, html: fixture("product.html") }, { link: failed.link, html: "missing.html" },
     { link: "https://example.test/not-a-record.html", html: fixture("product.html") }];
@@ -77,6 +78,35 @@ test("preview, apply and reapply change only selected records and drop an ISBN-d
   assert.equal(refreshed.items[0].coverage.creditStatus, "unavailable");
   assert.deepEqual(refreshed.items[0].preserved, [{ field: "cast", reason: "no_credit_rows" }, { field: "credits", reason: "no_credit_rows" }]);
   assert.deepEqual(h.read()[1], { ...updated, genre: "Adventure" });
+});
+
+test("partial pages cannot erase legacy series or part markers", t => {
+  const original = { link, rawtitle: originalTitle, episodeNumber: 3, episodePart: "2", episodeCode: "3.2", totalParts: "3" };
+  const h = harness(t, [original]);
+  for (const title of ["3 : The Glass Harbor", "The Glass Harbor (2 of 3)"]) {
+    fs.writeFileSync(path.join(h.dir, "partial.html"), fs.readFileSync(fixture("product.html"), "utf8").replace(originalTitle, title));
+    const result = h.run([{ link, html: "partial.html" }], { apply: true });
+    assert.deepEqual(result.items[0].preserved, [{ field: "title", reason: "title_markers_incomplete" }]);
+    const [updated] = h.read();
+    for (const key of Object.keys(original)) assert.equal(updated[key], original[key]);
+  }
+});
+
+test("new, equivalent and conflicting ISBNs do not erase manual ASINs", t => {
+  for (const isbn of [null, "invalid", "9780804429573", "0306406152"]) {
+    const original = { link, rawtitle: originalTitle, isbn, asin: "B000000001" };
+    const h = harness(t, [original]);
+    fs.writeFileSync(path.join(h.dir, "page.html"), fs.readFileSync(fixture("product.html"), "utf8").replace("979-0-000000-01-8", "080442957X"));
+    const report = h.run([{ link, html: "page.html" }], { apply: true });
+    assert.equal(h.read()[0].asin, original.asin);
+    if (isbn === "0306406152") {
+      assert.equal(h.read()[0].isbn, isbn);
+      assert.deepEqual(report.items[0].preserved, [{ field: "isbn", reason: "isbn_change_requires_asin_review" }]);
+    } else {
+      assert.equal(h.read()[0].isbn, "080442957X");
+      assert.deepEqual(report.items[0].preserved, []);
+    }
+  }
 });
 
 test("refresh rejects capture identity conflicts and ambiguous or inferred record matches", t => {
@@ -121,6 +151,12 @@ test("optional archive input can be missing, wrong or safely applied, while reta
   const wrong = h.run([entry], { apply: true, status: 2 });
   assert.deepEqual(wrong.items[0].captureIssues, ["linked_credit_capture_identity_conflict"]);
   assert.equal(wrong.written, false);
+
+  fs.writeFileSync(path.join(h.dir, "no-id.html"), '<p><strong>Starring:</strong> Another actor</p>');
+  entry.credits.html = "no-id.html";
+  const unverified = h.run([entry], { apply: true, status: 2 });
+  assert.deepEqual(unverified.items[0].captureIssues, ["linked_credit_capture_identity_unverified"]);
+  assert.equal(unverified.written, false);
 
   entry.credits.html = fixture("archive-credits.html");
   const applied = h.run([entry], { apply: true });

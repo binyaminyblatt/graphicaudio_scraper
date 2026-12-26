@@ -196,9 +196,9 @@ function performerClause(source, start, end, tokens, narrator, support, add, rev
     if (ambiguousTail) review("ambiguous_character_list");
     if (!name || !characters?.length) {
       review("unparseable_pairing");
-      if (name) add(name, undefined, narrator && i === 0 && !boundary);
+      if (name) add(name, undefined, narrator);
     } else {
-      add(name, characters, (narrator && i === 0 && !boundary) || characters.some(role => explicitNarrator.test(role)));
+      add(name, characters, narrator || characters.some(role => explicitNarrator.test(role)));
     }
   }
 }

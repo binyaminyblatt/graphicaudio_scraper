@@ -1,6 +1,6 @@
 import "win-ca";
 import axios from "axios";
-import { archiveCatalogItems, extractProduct, originalUrl } from "./product.js";
+import { archiveCatalogItems, loadArchivedProduct, originalUrl } from "./product.js";
 import fs from "fs";
 import https from "https";
 
@@ -39,21 +39,6 @@ const singleProductUrls = [
   ['https://web.archive.org/web/20170915025824/http://www.graphicaudio.net/the-ultimates-tomorrow-men.html', {}],
 ];
 
-/** Scrape a single product page */
-async function scrapeProduct(url, coverFallback = null) {
-  const { data: html } = await safeGet(url);
-  const options = { sourceUrl: url, archived: true, coverFallback };
-  const extracted = extractProduct(html, options);
-  if (!extracted.needsLinkedCredits) return extracted.product;
-  try {
-    const { data: creditsHtml } = await safeGet(extracted.creditsUrl);
-    return extractProduct(html, { ...options, creditsHtml }).product;
-  } catch (err) {
-    console.warn(`Missing archive credits for ${url}: ${err.message}`);
-    return extracted.product;
-  }
-}
-
 const httpsAgent = new https.Agent({
   keepAlive: true,
   rejectUnauthorized: false,
@@ -82,25 +67,22 @@ const insecureClient = axios.create({
   }),
 });
 
+function checkArchiveResponse(response) {
+  if (response.status >= 500 || response.status === 429) throw new Error(`HTTP ${response.status}`);
+  return response;
+}
+
 async function safeGet(url, retries = 3) {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      const res = await secureClient.get(url);
-
-      // Retry on bad HTTP responses
-      if (res.status >= 500 || res.status === 429) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-
-      return res;
-
+      return checkArchiveResponse(await secureClient.get(url));
     } catch (err) {
       const code = err.code || "";
 
       // Retry with insecure client if TLS issue
       if (code === "SELF_SIGNED_CERT_IN_CHAIN") {
         console.warn(`⚠️ TLS issue, retrying insecurely: ${url}`);
-        return await insecureClient.get(url);
+        return checkArchiveResponse(await insecureClient.get(url));
       }
 
       const isRetryable =
@@ -168,7 +150,7 @@ async function scrapeAll() {
       }
       console.log(`➡️ Scraping: ${url}`);
       try {
-        const product = await scrapeProduct(url, cover);
+        const product = await loadArchivedProduct(url, safeGet, cover);
 
         if (!product.title) {
           console.error(`❌ Missing title for ${url}, skipping...`);
@@ -206,7 +188,7 @@ async function scrapeAll() {
       }
       console.log(`➡️ Scraping: ${url}`);
       try {
-        let product = await scrapeProduct(url);
+        let product = await loadArchivedProduct(url, safeGet);
 
         if (!product.title) {
           console.error(`❌ Missing title for ${url}, skipping...`);

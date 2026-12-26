@@ -447,14 +447,14 @@ Create a JSON manifest with one entry per existing product. Copy `link` exactly 
 ]
 ```
 
-The separate `credits` capture is optional. If supplied, its URL must match the credit link in the archived product page.
+The separate `credits` capture is optional. If supplied, its URL must match the credit link in the archived product page. The credits file must also identify that page with its canonical URL or Open Graph URL.
 
 ```sh
 node refresh-local.js catalog-copy.json manifest.json
 node refresh-local.js catalog-copy.json manifest.json --apply
 ```
 
-The first command previews changes. Review the per-input counts, missing fields, credit issues and identifier collisions before you apply. The second command replaces the dataset file only if a record changes. Missing or mismatched product captures leave their records untouched. Partial captures can update observed fields while keeping prior data. If the ISBN changes, the command removes the previous ASIN instead of guessing a replacement. Exit status 2 means that at least one input failed. With `--apply`, successful inputs can still change the file.
+The first command previews changes. Review the per-input counts, missing fields, credit issues and identifier collisions before you apply. The second command replaces the dataset file only if a record changes. Missing or mismatched product captures leave their records untouched. Partial captures can update observed fields while keeping prior data. If the edition changes, the command removes an ASIN derived from the old ISBN. If the ASIN has no lookup history, it keeps the existing identifiers together and flags the conflict for review. Exit status 2 means that at least one input failed. With `--apply`, successful inputs can still change the file.
 
 Credit rows preserve the labels and text found in the capture. Structured credits represent only the associations the parser could make. `creditStatus` distinguishes observed, partial and unavailable source evidence. Even an observed roster can omit performers or characters. `creditReview` identifies rows that need review. Older JSON still has its original `cast` array and does not gain structured credits without a capture.
 

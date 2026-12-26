@@ -57,6 +57,13 @@ function losesCreditEvidence(previous, product, coverage) {
   return null;
 }
 
+// ISBN-10 and 978 ISBN-13 identify the same edition with different checksums.
+function isbnIdentity(value) {
+  const isbn = normalizeIsbn(value);
+  if (!isbn) return null;
+  return isbn.length === 10 ? "978" + isbn.slice(0, 9) : isbn.slice(0, 12);
+}
+
 function mergeProduct(previous, product, coverage, item) {
   const merged = { ...previous };
   item.preserved = [];
@@ -65,16 +72,23 @@ function mergeProduct(previous, product, coverage, item) {
     if (product[field] && !(field === "subtitle" && product.wayback_link && previous[field])) merged[field] = product[field];
   }
 
+  const hadParts = previous.partNumber != null || Number(previous.totalParts) > 1 || Number(previous.episodePart) > 1;
+  const hadPosition = previous.seriesPosition != null || previous.episodeNumber != null || previous.episodeCode != null;
   if (coverage.issues.some(issue => issue.field === "partNumber")
-      || (previous.partNumber && !product.partNumber) || (previous.seriesPosition && !product.seriesPosition)) {
+      || (hadParts && !product.partNumber) || (hadPosition && product.seriesPosition == null)) {
     preserve("title", "title_markers_incomplete");
   } else copyGroup(merged, product, titleFields);
 
   if (product.releaseDateLocal) copyGroup(merged, product, ["releaseDate", "releaseDateLocal"]);
-  if (product.isbn) copyGroup(merged, product, ["isbn", "isbnSource"]);
-  const previouslyKnownIsbn = normalizeIsbn(previous.isbn);
-  if ((product.isbn && product.isbn !== previouslyKnownIsbn)
-      || (merged.asinSource?.type === "isbn_lookup" && normalizeIsbn(merged.asinSource.isbn) !== normalizeIsbn(merged.isbn))) {
+  const lookup = previous.asinSource?.type === "isbn_lookup";
+  const prior = isbnIdentity(previous.isbn);
+  if (product.isbn) {
+    if (previous.asin && !lookup && prior && prior !== isbnIdentity(product.isbn)) {
+      // Legacy ASINs can be manual. Hold the conflicting pair for review.
+      preserve("isbn", "isbn_change_requires_asin_review");
+    } else copyGroup(merged, product, ["isbn", "isbnSource"]);
+  }
+  if (lookup && isbnIdentity(previous.asinSource.isbn ?? previous.isbn) !== isbnIdentity(merged.isbn)) {
     if (merged.asin || merged.asinSource) item.asinInvalidated = true;
     delete merged.asin;
     delete merged.asinSource;
@@ -174,7 +188,9 @@ function stageRefresh(records, entries, base) {
           const creditsHtml = readCapture(base, entry.credits.html);
           const enriched = extractProduct(html, { ...options, creditsHtml });
           const expectedCredits = originalIdentity(originalUrl(result.creditsUrl));
-          if (enriched.linkedPageUrls.some(url => originalIdentity(url) !== expectedCredits)) {
+          if (!enriched.linkedPageUrls.length) {
+            item.captureIssues = ["linked_credit_capture_identity_unverified"];
+          } else if (enriched.linkedPageUrls.some(url => originalIdentity(url) !== expectedCredits)) {
             item.captureIssues = ["linked_credit_capture_identity_conflict"];
           } else {
             result = enriched;

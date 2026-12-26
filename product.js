@@ -9,7 +9,7 @@ const classText = (node, name) => cleanText(text(classNode(node, name)));
 
 export function normalizeIsbn(value) {
   if (typeof value !== "string") return null;
-  const id = value.replace(/^(?:ISBN(?:[- ](?:10|13))?\s*[#:]*\s*)/i, "").replace(/[\s-]/g, "").toUpperCase();
+  const id = value.trim().replace(/^(?:ISBN(?:[- ](?:10|13))?\s*[#:]*\s*)/i, "").replace(/[\s-]/g, "").toUpperCase();
   if (/^\d{9}[\dX]$/.test(id)) {
     let total = 0;
     for (let i = 0; i < 10; i++) total += (id[i] === "X" ? 10 : Number(id[i])) * (10 - i);
@@ -47,10 +47,21 @@ function titleFields(rawtitle, seriesName, issues) {
   let partNumber;
   let partCount;
   if (title) {
-    const positionText = seriesName && title.startsWith(`${seriesName} `)
-      ? title.slice(seriesName.length + 1) : title;
-    const position = positionText.match(/^(?:(?:episode(?: number)?|volume|book)\s+)?(\d+(?:\.\d+)?)\s*:\s*(.+)$/i);
-    if (position) [, seriesPosition, title] = position;
+    const knownPrefix = seriesName && title.slice(0, seriesName.length + 1).toLowerCase() === `${seriesName.toLowerCase()} `;
+    const positionText = knownPrefix ? title.slice(seriesName.length + 1) : title;
+    const position = positionText.match(/^([^:]*?\s+)?(\d+(?:\.\d+)?)\s*:\s*(.+)$/);
+    if (position) {
+      const [, leading = "", ordinal, remainder] = position;
+      const prefix = leading.trimEnd();
+      const explicit = knownPrefix || /(?:^|\s)(?:episode(?: number)?|volume|book)$/i.test(prefix);
+      // Older pages put a short ordinal after an alternate series name. A
+      // four-digit token without a known prefix may instead be part of a title.
+      const plausiblePrefix = !prefix || (prefix.length <= 100 && /\p{L}/u.test(prefix));
+      if (explicit || (plausiblePrefix && /^\d{1,3}(?:\.|$)/.test(ordinal))) {
+        seriesPosition = ordinal;
+        title = remainder;
+      }
+    }
     const part = title.match(/\s*\((?:part\s+)?(\d+)\s+of\s+(\d+)\)(?=\s*(?:$|[-–—:]\s+\S))/i);
     if (part) {
       const number = Number(part[1]);
@@ -62,13 +73,14 @@ function titleFields(rawtitle, seriesName, issues) {
       } else issues.push({ field: "partNumber", reason: "invalid_part_marker" });
     }
   }
-  // Legacy clients expect strings and a numeric episode code. A decimal series
-  // position and a part cannot both be represented in that code.
+  // A decimal position can be represented in the legacy episode number only
+  // if it has no fractional value. It cannot share an episode code with a part.
   const episodePart = title ? String(partNumber ?? 1) : null;
-  const episodeNumber = seriesPosition !== undefined ? Number(seriesPosition) : null;
-  const episodeCode = seriesPosition === undefined ? null
-    : seriesPosition.includes(".") ? (partNumber === undefined ? seriesPosition : null)
-    : `${seriesPosition}.${episodePart}`;
+  const positionNumber = Number(seriesPosition);
+  const episodeNumber = Number.isSafeInteger(positionNumber) && /^\d+(?:\.0+)?$/.test(seriesPosition)
+    ? positionNumber : null;
+  const episodeCode = seriesPosition?.includes(".") ? (partNumber === undefined ? seriesPosition : null)
+    : episodeNumber ? `${episodeNumber}.${episodePart}` : null;
   return {
     title, rawtitle, episodeNumber, episodePart, episodeCode,
     totalParts: title ? String(partCount ?? 1) : null,
@@ -151,7 +163,8 @@ function isbnValues(doc, oldDetails) {
   }
   // The storefront repeats ISBN digits in an accessibility copy.
   const labelled = [...descendants(node, part => attr(part, "aria-hidden") === "true")];
-  return labelled.length ? labelled.map(text) : text(node).split(/(?=\bISBN\b)/i).filter(s => s.trim());
+  return labelled.length ? labelled.map(part => cleanText(text(part))).filter(Boolean)
+    : text(node).split(/(?=\bISBN\b)/i).filter(s => s.trim());
 }
 
 function pageUrls(doc, sourceUrl) {
@@ -163,6 +176,15 @@ function pageUrls(doc, sourceUrl) {
     if (url) values.add(originalUrl(url.href));
   }
   return [...values];
+}
+
+export async function loadArchivedProduct(sourceUrl, get, coverFallback) {
+  const { data: html } = await get(sourceUrl);
+  const options = { sourceUrl, archived: true, coverFallback };
+  const extracted = extractProduct(html, options);
+  if (!extracted.needsLinkedCredits) return extracted.product;
+  const { data: creditsHtml } = await get(extracted.creditsUrl);
+  return extractProduct(html, { ...options, creditsHtml }).product;
 }
 
 export function extractProduct(html, { sourceUrl, archived = false, creditsHtml, coverFallback } = {}) {
@@ -181,8 +203,8 @@ export function extractProduct(html, { sourceUrl, archived = false, creditsHtml,
   const linkedDoc = creditsUrl && creditsHtml ? parseHtml(creditsHtml) : undefined;
   const creditData = extractCredits(doc, { archived, linkedDoc });
   const needsLinkedCredits = Boolean(creditsUrl && !legacyCreditCells);
-  const missingCreditsCapture = Boolean(creditsUrl && !linkedDoc);
-  const unrecognizedCreditsCapture = Boolean(linkedDoc && !creditData.linkedRowsFound);
+  const missingCreditsCapture = needsLinkedCredits && !linkedDoc;
+  const unrecognizedCreditsCapture = needsLinkedCredits && Boolean(linkedDoc) && !creditData.linkedRowsFound;
   if (missingCreditsCapture) grade("credits", "linked_capture_missing");
   if (unrecognizedCreditsCapture) grade("credits", "linked_capture_unrecognized");
   const creditStatus = !creditData.creditRows.some(row => row.text) ? "unavailable"
