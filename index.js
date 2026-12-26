@@ -1,5 +1,5 @@
 import axios from "axios";
-import * as cheerio from "cheerio";
+import { extractProduct } from "./product.js";
 import fs from "fs";
 import {getFilteredUrls} from "./SitemapUrls.js";
 import {lookupAsinByIsbn} from "./audibleAsin.js";
@@ -8,99 +8,17 @@ import {lookupAsinByIsbn} from "./audibleAsin.js";
 const urlsFile = "./urls.json";
 const resultsFile = "./results.json";
 
-/** Utility functions */
-function cleanISBN(raw) {
-  if (!raw) return null;
-  let cleaned = raw.replace(/ISBN/i, "").replace(/[:\s]/g, "");
-  const match = cleaned.match(/[0-9X]+/);
-  return match ? match[0] : null;
-}
-function cleanText(str) {
-  return str ? str.replace(/\s+/g, " ").trim() : null;
-}
-function cleanGenre(str) {
-  return str ? str.replace(/Genre:/i, "").trim() : null;
-}
-function cleanReleaseDate(str) {
-  if (!str) return null;
-  const dateStr = str.replace(/Release Date:/i, "").trim();
-  const date = new Date(dateStr);
-  return isNaN(date) ? null : date.toISOString();
-}
-function parseEpisodeTitle(raw) {
-  if (!raw) {
-    return {
-      seriesEpisodeNumber: null,
-      episodeTitle: null,
-      episodePart: null,
-      totalParts: null,
-      episodeCode: null,
-      rawTitle: null,
-    };
-  }
-
-  // Match "4 : Rhythm of War (5 of 6)" or "4 : Rhythm of War" (without parentheses)
-  const match = raw.match(/(\d+)\s*:\s*(.*?)(?:\((\d+)\s+of\s+(\d+)\))?$/);
-
-  const seriesEpisodeNumber = match ? parseInt(match[1], 10) : null;
-  const episodeTitle = match ? match[2].trim() : raw.trim();
-  const episodePart = match && match[3] ? match[3] : "1";
-  const totalParts = match && match[4] ? match[4] : "1";
-  const episodeCode = seriesEpisodeNumber ? `${seriesEpisodeNumber}.${episodePart}` : null;
-
-  return {
-    seriesEpisodeNumber,  // 4
-    episodeTitle,         // "Rhythm of War"
-    episodePart,          // "5"
-    totalParts,           // "6"
-    episodeCode,          // "4.5"
-  };
-}
-
 /** Scrape a single product page */
 async function scrapeProduct(url) {
   const { data: html } = await axios.get(url);
-  const $ = cheerio.load(html);
-  const isbnRaw = $(".product-isbn").text().trim();
-  const isbn = cleanISBN(isbnRaw);
-  const rawTitle = cleanText($(".episode-name").text());
-  let cover = $(".gallery-placeholder__image").attr("src") || null;
-  if (cover && cover.endsWith("tempcover.jpg")) {
-    cover = null;
+  const { product } = extractProduct(html, { sourceUrl: url });
+  if (product.title && product.cover && product.isbn) {
+    const asin = await lookupAsinByIsbn(product.isbn);
+    if (asin) {
+      product.asin = asin;
+      product.asinSource = { type: "isbn_lookup", isbn: product.isbn, provider: "audible" };
+    }
   }
-  const { seriesEpisodeNumber, episodeTitle, episodePart, totalParts, episodeCode } = parseEpisodeTitle(rawTitle);
-  const asin = await lookupAsinByIsbn(isbn);
-
-  const product = {
-    link: url,
-    cover: cover,
-    seriesName: cleanText($(".series-name").text()),
-    title: episodeTitle,
-    rawtitle: rawTitle,
-    episodeNumber: seriesEpisodeNumber,
-    episodePart: episodePart,
-    episodeCode: episodeCode,
-    totalParts: totalParts,
-    subtitle: cleanText($(".dramatized-adaptation").text()),
-    author: cleanText($('div[itemprop="author"]').text()),
-    releaseDate: cleanReleaseDate(cleanText($(".product-releasedate").text())),
-    isbn: isbn,
-    genre: cleanGenre(cleanText($(".product-genre").text())),
-    description: cleanText($(".product-description").text()),
-    copyright: cleanText($(".product-copyright").text()),
-    cast: [
-      ...new Set(
-        $(".additional-attributes-wrapper .attribute a.credit")
-          .map((i, el) => cleanText($(el).text()))
-          .get()
-      ),
-    ],
-  };
-
-  if (asin) {
-    product.asin = asin;
-  }
-
   return product;
 }
 

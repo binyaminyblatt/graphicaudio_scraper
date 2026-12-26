@@ -4,7 +4,7 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test tests/*.test.js"
   },
   "author": "",
   "license": "ISC",
@@ -12,6 +12,7 @@
   "dependencies": {
     "axios": "^1.22.0",
     "cheerio": "^1.1.2",
+    "parse5": "^7.3.0",
     "win-ca": "^3.5.1",
     "xml2js": "^0.6.2"
   }
