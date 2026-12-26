@@ -422,27 +422,60 @@ Once cached, they serve instantly without hitting GraphicAudio again.
 }
 ```
 
-- Once added, the PHP API `findByField()` will recognize it automatically.
+- If more than one record has the same ASIN, the PHP API returns the first exact match. The local refresh report lists collisions on the records it processes.
+
+---
+
+## Refresh from local HTML
+
+Use this command only with HTML captures you have permission to use. The command reads local files only. It does not fetch pages or look up ASINs. Work on a copy of your dataset, and do not run another writer against that file during the refresh.
+
+Create a JSON manifest with one entry per existing product. Copy `link` exactly from the dataset. For an archived product, also copy its exact `wayback_link`. Paths in the manifest are relative to the manifest file.
+
+```json
+[
+  {"link": "https://example.test/book.html", "html": "captures/book.html"},
+  {
+    "link": "http://example.test/archive.html",
+    "wayback_link": "https://web.archive.org/web/20140102030405/http://example.test/archive.html",
+    "html": "captures/archive.html",
+    "credits": {
+      "url": "https://web.archive.org/web/20140102030405/http://example.test/credits.html",
+      "html": "captures/credits.html"
+    }
+  }
+]
+```
+
+The separate `credits` capture is optional. If supplied, its URL must match the credit link in the archived product page.
+
+```sh
+node refresh-local.js catalog-copy.json manifest.json
+node refresh-local.js catalog-copy.json manifest.json --apply
+```
+
+The first command previews changes. Review the per-input counts, missing fields, credit issues and identifier collisions before you apply. The second command replaces the dataset file only if a record changes. Missing or mismatched product captures leave their records untouched. Partial captures can update observed fields while keeping prior data. If the ISBN changes, the command removes the previous ASIN instead of guessing a replacement. Exit status 2 means that at least one input failed. With `--apply`, successful inputs can still change the file.
+
+Credit rows preserve the labels and text found in the capture. Structured credits represent only the associations the parser could make. `creditStatus` distinguishes observed, partial and unavailable source evidence. Even an observed roster can omit performers or characters. `creditReview` identifies rows that need review. Older JSON still has its original `cast` array and does not gain structured credits without a capture.
+
+Audiobookshelf uses `cast` by default. Set `AUDIOBOOKSHELF_NARRATORS=explicit` to return only performers explicitly credited as narrators. This mode skips rows that need review. It does not infer narrators from legacy casts or unavailable source evidence.
+
+### Offline checks
+
+With the locked dependencies installed and PHP available, run `npm test`. To check release dates in two time zones, run:
+
+```sh
+TZ=Pacific/Kiritimati node --test tests/product.test.js
+TZ=America/Adak node --test --test-name-pattern 'modern source order|archive linked' tests/product.test.js
+```
+
+The checks use synthetic HTML and local JSON. They do not run the scrapers.
 
 ---
 
 ## 🧑‍💻 Development
 
-To edit or improve results, simply delete:
-
-```txt
-urls.json
-results.json
-wayback_urls.json
-wayback_results.json
-```
-
-Next run:
-
-```sh
-node index.js
-node index_wayback.js
-```
+To correct existing records, use [Refresh from local HTML](#refresh-from-local-html).
 
 To force the PHP endpoint to refresh:
 

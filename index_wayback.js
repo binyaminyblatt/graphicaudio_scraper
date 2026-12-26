@@ -1,6 +1,6 @@
 import "win-ca";
 import axios from "axios";
-import * as cheerio from "cheerio";
+import { archiveCatalogItems, extractProduct, originalUrl } from "./product.js";
 import fs from "fs";
 import https from "https";
 
@@ -39,160 +39,19 @@ const singleProductUrls = [
   ['https://web.archive.org/web/20170915025824/http://www.graphicaudio.net/the-ultimates-tomorrow-men.html', {}],
 ];
 
-/** Utility functions */
-function cleanISBN(raw) {
-  if (!raw) return null;
-  let cleaned = raw.replace(/ISBN/i, "").replace(/[:\s]/g, "");
-  const match = cleaned.match(/[0-9X]+/);
-  return match ? match[0] : null;
-}
-function cleanText(str) {
-  return str ? str.replace(/\s+/g, " ").trim() : null;
-}
-function cleanGenre(str) {
-  return str ? str.replace(/Genre:/i, "").trim() : null;
-}
-function cleanReleaseDate(str) {
-  if (!str) return null;
-  const dateStr = str.replace(/Release Date:/i, "").trim();
-  const date = new Date(dateStr);
-  return isNaN(date) ? null : date.toISOString();
-}
-function parseEpisodeTitle(raw) {
-  if (!raw) {
-    return {
-      seriesEpisodeNumber: null,
-      episodeTitle: null,
-      episodePart: null,
-      totalParts: null,
-      episodeCode: null,
-      rawTitle: null,
-    };
-  }
-
-  // Match "4 : Rhythm of War (5 of 6)" or "4 : Rhythm of War" (without parentheses)
-  const match = raw.match(/(\d+)\s*:\s*(.*?)(?:\((\d+)\s+of\s+(\d+)\))?$/);
-
-  const seriesEpisodeNumber = match ? parseInt(match[1], 10) : null;
-  const episodeTitle = match ? match[2].trim() : raw.trim();
-  const episodePart = match && match[3] ? match[3] : "1";
-  const totalParts = match && match[4] ? match[4] : "1";
-  const episodeCode = seriesEpisodeNumber ? `${seriesEpisodeNumber}.${episodePart}` : null;
-
-  return {
-    seriesEpisodeNumber,  // 4
-    episodeTitle,         // "Rhythm of War"
-    episodePart,          // "5"
-    totalParts,           // "6"
-    episodeCode,          // "4.5"
-  };
-}
-
 /** Scrape a single product page */
-async function scrapeProduct(url, cover_fallback = null) {
+async function scrapeProduct(url, coverFallback = null) {
   const { data: html } = await safeGet(url);
-  const $ = cheerio.load(html);
-
-  let isbnRaw = $(".product-isbn").text().trim().replace(/-/g, "");
-  if (!isbnRaw) {
-    let divText = $("#content > table > tbody > tr:nth-child(1) > td:nth-child(2) > table > tbody > tr:nth-child(2) > td > div:nth-child(3) > div:nth-child(6)").text();
-    const isbnMatch = divText.match(/ISBN:\s*([\d-X]+)/i);
-    isbnRaw = isbnMatch ? isbnMatch[1].trim().replace(/-/g, "") : null;
+  const options = { sourceUrl: url, archived: true, coverFallback };
+  const extracted = extractProduct(html, options);
+  if (!extracted.needsLinkedCredits) return extracted.product;
+  try {
+    const { data: creditsHtml } = await safeGet(extracted.creditsUrl);
+    return extractProduct(html, { ...options, creditsHtml }).product;
+  } catch (err) {
+    console.warn(`Missing archive credits for ${url}: ${err.message}`);
+    return extracted.product;
   }
-  let isbn = cleanISBN(isbnRaw);
-
-  let rawTitle = cleanText($(".episode-name").text());
-  if (!rawTitle) {
-    console.log("📖 Episode name not found, trying ProductNameText...");
-    rawTitle = cleanText($(".ProductNameText").text());
-  }
-    if (!rawTitle) {
-    console.log("📖 Episode name not found, trying full episode-name path...");
-    rawTitle = cleanText($("#product_addtocart_form > div:nth-child(2) > div.product-shop.col-sm-6.downloadable > h1 > div.episode-name").text());
-  }
-  console.log(`📖 Raw title: ${rawTitle}`);
-
-  let cover = $(".product-image").attr("src") || null;
-  if (cover && cover.endsWith("tempcover.jpg")) {
-    cover = null;
-  }
-  if (!cover && cover_fallback) {
-    cover = cover_fallback;
-  }
-  if (!cover) {
-    cover = new URL($(`img[alt="Click here to view larger image"]`).attr("src"), url).href || null;
-  }
-
-  const { seriesEpisodeNumber, episodeTitle, episodePart, totalParts, episodeCode } = parseEpisodeTitle(rawTitle);
-
-  let discription = $(".description").text();
-  if (!discription) {
-    discription = $("#content > table > tbody > tr:nth-child(1) > td:nth-child(2) > table > tbody > tr:nth-child(2) > td > div:nth-child(3) > div:nth-child(1)").text();
-  }
-
-  let copyright = $(".product-copyright").text();
-  if (!copyright) { 
-    copyright = $("#content > table > tbody > tr:nth-child(1) > td:nth-child(2) > table > tbody > tr:nth-child(2) > td > div:nth-child(3) > div:nth-child(3)").text();
-  }
-
-  let releaseDate = $(".product-releasedate").text();
-  if (!releaseDate) {
-    let divText = $("#content > table > tbody > tr:nth-child(1) > td:nth-child(2) > table > tbody > tr:nth-child(2) > td > div:nth-child(3) > div:nth-child(6)").text();
-    const dateMatch = divText.match(/Release Date:\s*(.+?)\s*(?=ISBN:|$)/i);
-    if (dateMatch) {
-      const parsed = new Date(dateMatch[1].trim());
-      releaseDate = isNaN(parsed) ? null : parsed.toISOString(); // ISO 8601 format
-    }
-  }
-
-  let castArray = [];
-  const castTable = $("#product-attribute-specs-table > tbody > tr:nth-child(2) > td");
-  if (castTable.length) {
-    castArray = castTable
-      .map((i, el) => $(el).text())
-      .get();
-  } else {
-    let castLink = $(`a[title="Cast and Production Credits"]`).attr("href");
-    if (castLink) {
-      castLink = new URL(castLink, url).href;
-      const { data: castHtml } = await safeGet(castLink);
-      const $cast = cheerio.load(castHtml);
-      const starringLine = $cast("strong:contains('Starring:')")[0]?.nextSibling?.nodeValue || "";
-      castArray = [starringLine];
-    }
-  }
-  let author = $('.product-author').text().replace('by', "").trim();
-  if (!author) {
-    author = $("#breadcrumb > span > a:nth-child(2)").text().trim();
-  }
-
-  return {
-    link: url.replace(/^https?:\/\/web\.archive\.org\/web\/\d+\//, ""),
-    wayback_link: url,
-    cover: cover,
-    seriesName: cleanText($(".series-name").text()),
-    title: episodeTitle,
-    rawtitle: rawTitle,
-    episodeNumber: seriesEpisodeNumber,
-    episodePart: episodePart,
-    episodeCode: episodeCode,
-    totalParts: totalParts,
-    subtitle: "[Dramatized Adaptation]",
-    author: cleanText(author),
-    releaseDate: cleanReleaseDate(cleanText(releaseDate)),
-    isbn: isbn,
-    genre: cleanGenre(cleanText($(".product-genre").text())),
-    description: cleanText(discription),
-    copyright: cleanText(copyright),
-    cast: [
-      ...new Set(
-        castArray
-          .flatMap(text => text.split(/,| and /i))          // split on comma or 'and'
-          .map(t => cleanText(t))            // clean whitespace
-          .filter(Boolean)                   // remove empty strings
-          ),
-    ],
-  };
 }
 
 const httpsAgent = new https.Agent({
@@ -263,56 +122,20 @@ async function safeGet(url, retries = 3) {
   }
 }
 
-/** Get or cache product URLs */
-async function getProductUrls(catalogUrl) {
-  // if (fs.existsSync(urlsFile)) {
-  //   console.log("📂 Loading cached product URLs...");
-  //   return JSON.parse(fs.readFileSync(urlsFile));
-  // }
-
-  console.log("🌐 Fetching catalog (this may take a while)...");
-  const { data: listHtml } = await safeGet(catalogUrl);
-  const $list = cheerio.load(listHtml);
-
-  const productUrls = $list("div.wrapper ul.products-grid li.item")
-    .filter(function () {
-      const sku = $list(this).find("a").first().attr("href");
-      return sku && !sku.includes("usb");
-    })
-    .map(function () {
-      return $list(this).find("a").first().attr("href");
-    })
-    .get()
-    .filter(Boolean);
-
-  fs.writeFileSync(urlsFile, JSON.stringify(productUrls, null, 2));
-  console.log(`✅ Cached ${productUrls.length} product URLs to ${urlsFile}`);
-  return productUrls;
+/** Keep each catalog item and its optional image together. */
+async function getCatalogItems(catalogUrl) {
+  const { data: html } = await safeGet(catalogUrl);
+  const items = archiveCatalogItems(html, catalogUrl);
+  fs.writeFileSync(urlsFile, JSON.stringify(items.map(item => item.url), null, 2));
+  return items;
 }
 
-async function getfallbackcovers(catalogUrl) {
-  const { data: listHtml } = await safeGet(catalogUrl);
-  const $list = cheerio.load(listHtml);
-  
-  const productUrls = $list("div.wrapper ul.products-grid li.item")
-    .filter(function () {
-      const sku = $list(this).find("a").first().attr("href");
-      return sku && !sku.includes("usb");
-    })
-    .map(function () {
-      return $list(this).find("a img").first().attr("src");
-    })
-    .get()
-    .filter(Boolean);
-  return productUrls;
+function resumeKey(link) {
+  return link?.replace(/^https?:\/\//, "").replace("graphicaudiointernational.net", "graphicaudio.net");
 }
+
 function isDuplicate(url, scrapedUrls) {
-  // create a comparison key without changing the original URL
-  const key = url
-    .replace(/^https?:\/\/web\.archive\.org\/web\/\d+\//, "") // remove Wayback prefix
-    .replace(/^https?:\/\//, "")                              // ignore http/https
-    .replace("graphicaudiointernational.net", "graphicaudio.net"); // unify domains
-  return scrapedUrls.has(key);
+  return scrapedUrls.has(resumeKey(originalUrl(url)));
 }
 
 
@@ -328,11 +151,7 @@ async function scrapeAll() {
   if (fs.existsSync(resultsFile)) {
     results = JSON.parse(fs.readFileSync(resultsFile));
     scrapedUrls = new Set(
-      results.map(r =>
-        r.link
-          .replace(/^https?:\/\//, "")                              // ignore http/https
-          .replace("graphicaudiointernational.net", "graphicaudio.net") // unify domains
-      )
+      results.map(r => resumeKey(r.link))
     );
     console.log(`🔄 Resuming: already scraped ${scrapedUrls.size} products`);
   } else {
@@ -340,12 +159,9 @@ async function scrapeAll() {
     fs.writeFileSync(resultsFile, JSON.stringify([], null, 2));
   }
   for (const catalogUrl of catalogUrls) {
-    const productUrls = await getProductUrls(catalogUrl);
-    const fallbackCovers = await getfallbackcovers(catalogUrl);
+    const items = await getCatalogItems(catalogUrl);
 
-    for (let i = 0; i < Math.min(productUrls.length, fallbackCovers.length); i++) {
-      const url = productUrls[i];
-      const cover = fallbackCovers[i];
+    for (const { url, cover } of items) {
       if (isDuplicate(url, scrapedUrls)) {
         console.log(`⏩ Skipping: ${url}`);
         continue;
@@ -364,9 +180,7 @@ async function scrapeAll() {
         // }
 
         results.push(product);
-        scrapedUrls.add(product.link
-          .replace(/^https?:\/\//, "")
-          .replace("graphicaudiointernational.net", "graphicaudio.net"));
+        scrapedUrls.add(resumeKey(product.link));
         fs.writeFileSync(resultsFile, JSON.stringify(results, null, 2));
         console.log(`💾 Saved: ${url}`);
       } catch (err) {
@@ -409,9 +223,7 @@ async function scrapeAll() {
           };
         }
         results.push(product);
-        scrapedUrls.add(product.link
-          .replace(/^https?:\/\//, "")
-          .replace("graphicaudiointernational.net", "graphicaudio.net"));
+        scrapedUrls.add(resumeKey(product.link));
         fs.writeFileSync(resultsFile, JSON.stringify(results, null, 2));
         console.log(`💾 Saved: ${url}`);
       } catch (err) {
