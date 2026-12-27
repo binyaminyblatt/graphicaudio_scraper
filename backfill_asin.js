@@ -28,6 +28,7 @@ async function backfillMissingAsins() {
         const asin = await lookupAsinByIsbn(entry.isbn);
         if (asin) {
           entry.asin = asin;
+          entry.asinSource = { type: "isbn_lookup", isbn: entry.isbn, provider: "audible" };
           updated++;
           console.log(`   ✅ Found ASIN ${asin} for ${entry.title} (${entry.isbn})`);
         }

@@ -78,8 +78,8 @@ function clean($input, $type) {
             return preg_replace("/[^A-Za-z0-9]/", "", $input);
 
         case "isbn":
-            // ISBNs are digits only
-            return preg_replace("/[^0-9]/", "", $input);
+            // An ISBN-10 can end in X.
+            return strtoupper(preg_replace("/[^0-9Xx]/", "", $input));
 
         case "series":
             // allow letters, numbers, spaces, dashes, apostrophes
@@ -163,25 +163,28 @@ $wayback_data = loadWaybackData();
 /* --------------------------------------------------------
    Lookup helpers
 ---------------------------------------------------------*/
-function findByField($data, $field, $value) {
-    $matches = [];
-
+function firstIdentifierMatch($data, $field, $value) {
     foreach ($data as $item) {
-        if (!empty($item[$field]) && strtolower($item[$field]) === strtolower($value)) {
+        if (!empty($item[$field]) && strcasecmp($item[$field], $value) === 0) {
             $item["titleOther"] = cleanRawTitle($item["rawtitle"]);
-            return $item; // exact match
-        }
-
-        if (!empty($item[$field])) {
-            similar_text(strtolower($item[$field]), strtolower($value), $score);
-            if ($score >= 70) {
-                $item["titleOther"] = cleanRawTitle($item["rawtitle"]);
-                $item["_confidence"] = round($score, 2);
-                $matches[] = $item;
-            }
+            return $item;
         }
     }
-    return $matches ?: null;
+    return null;
+}
+
+function similarIdentifierMatches($data, $field, $value) {
+    $matches = [];
+    foreach ($data as $item) {
+        if (empty($item[$field])) continue;
+        similar_text(strtolower($item[$field]), strtolower($value), $score);
+        if ($score >= 70) {
+            $item["titleOther"] = cleanRawTitle($item["rawtitle"]);
+            $item["_confidence"] = round($score, 2);
+            $matches[] = $item;
+        }
+    }
+    return $matches;
 }
 
 function findSeries($data, $name) {
@@ -328,19 +331,42 @@ function cleanRawTitle($rawtitle) {
  */
 function outputABSResult($items) {
     $response = ["matches" => []];
+    $explicitNarrators = getenv("AUDIOBOOKSHELF_NARRATORS") === "explicit";
 
     foreach ($items as $item) {
-        $narrator = null;
-        if (!empty($item["cast"]) && is_array($item["cast"])) {
-            $narrator = implode(", ", $item["cast"]);
+        $narrators = [];
+        if ($explicitNarrators) {
+            if (($item["creditVersion"] ?? null) === 1 && ($item["creditStatus"] ?? null) !== "unavailable") {
+                $reviewRows = array_column($item["creditReview"] ?? [], "row", "row");
+                foreach (($item["credits"] ?? []) as $credit) {
+                    if (($credit["role"] ?? null) !== "performer"
+                        || ($credit["narrator"] ?? false) !== true || empty($credit["name"])) continue;
+                    $row = $credit["row"] ?? null;
+                    if (is_int($row) && !isset($reviewRows[$row]) && !empty($item["creditRows"][$row]["text"])) {
+                        $narrators[] = $credit["name"];
+                    }
+                }
+                $narrators = array_values(array_unique($narrators));
+            }
+        } elseif (is_array($item["cast"] ?? null)) {
+            $narrators = $item["cast"];
         }
         $publishedYear = null;
-
-        if (!empty($item["releaseDate"])) {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $item["releaseDateLocal"] ?? '')) {
+            $publishedYear = substr($item["releaseDateLocal"], 0, 4);
+        } elseif (!empty($item["releaseDate"])) {
             $timestamp = strtotime($item["releaseDate"]);
             if ($timestamp !== false) {
                 $publishedYear = date("Y", $timestamp);
             }
+        }
+        $rawtitle = $item["rawtitle"] ?? null;
+        $title = cleanRawTitle($rawtitle);
+        if (!empty($item["seriesPosition"]) && $rawtitle) {
+            $position = preg_quote($item["seriesPosition"], '/');
+            $title = preg_replace('/^.*?\b' . $position . '\s*:\s*/', '', $rawtitle, 1);
+        } elseif (($item["creditVersion"] ?? null) === 1 || isset($item["partNumber"])) {
+            $title = $rawtitle ?? ($item["title"] ?? null);
         }
         if (LOW_BANDWIDTH_LIMIT) {
             // Remove description to save bandwidth
@@ -351,12 +377,12 @@ function outputABSResult($items) {
 
         $abs = [
             'url'          => $item["link"] ?? null,
-            "title"        => cleanRawTitle($item["rawtitle"]),
+            "title"        => $title,
             "subtitle"     => $item["subtitle"] ?? null,
             "author"       => $item["author"] ?? null,
             "authors"      => !empty($item["author"]) ? [$item["author"]] : [],
-            "narrator"     => $narrator,
-            "narrators"    => !empty($item["cast"]) ? $item["cast"] : [],
+            "narrator"     => $narrators ? implode(", ", $narrators) : null,
+            "narrators"    => $narrators,
             "publisher"    => "GraphicAudio",
             "publishedYear"=> $publishedYear ?? null,
             "description"  => $item["description"]  ?? null,
@@ -369,9 +395,10 @@ function outputABSResult($items) {
         ];
         // Only include series if values exist
         if (!empty($item["seriesName"])) {
+            $sequence = $item["episodeCode"] ?? $item["seriesPosition"] ?? null;
             $abs["series"] = [[
                 "series"   => $item["seriesName"],
-                "sequence" => is_numeric($item["episodeCode"]) ? floatval($item["episodeCode"]) : null
+                "sequence" => is_numeric($sequence) ? floatval($sequence) : null
             ]];
         }
 
@@ -499,27 +526,13 @@ if (!empty($parts) && $parts[0] === "refresh") {
     die("✅ Cache cleared, data refreshed.");
 }
 
-// Lookup by ASIN
-if (!empty($parts) && $parts[0] === "asin" && !empty($parts[1])) {
-    $asin = clean($parts[1], "asin");
-    $result = findByField($dataSource, "asin", $asin);
-    if (!$result) die("ASIN not found");
-
-    if (isset($parts[2]) && $parts[2] === "cover") serveCover($result);
-
-    header("Content-Type: application/json");
-    echo json_encode($result, JSON_PRETTY_PRINT);
-    exit;
-}
-
-// Lookup by ISBN
-if (!empty($parts) && $parts[0] === "isbn" && !empty($parts[1])) {
-    $isbn = clean($parts[1], "isbn");
-    $result = findByField($dataSource, "isbn", $isbn);
-    if (!$result) die("ISBN not found");
-
-    if (isset($parts[2]) && $parts[2] === "cover") serveCover($result);
-
+// Identifier lookup uses the first exact match, then tries similar identifiers.
+if (in_array($parts[0] ?? "", ["asin", "isbn"], true) && !empty($parts[1])) {
+    $field = $parts[0];
+    $value = clean($parts[1], $field);
+    $result = firstIdentifierMatch($dataSource, $field, $value) ?? similarIdentifierMatches($dataSource, $field, $value);
+    if (!$result) die(strtoupper($field) . " not found");
+    if (($parts[2] ?? null) === "cover") serveCover($result);
     header("Content-Type: application/json");
     echo json_encode($result, JSON_PRETTY_PRINT);
     exit;
@@ -561,7 +574,7 @@ if (!empty($parts) && $parts[0] === "debug") {
 }
 
 // Audiobookshelf custom metadata provider search
-if (!empty($parts) && $parts[0] === "audiobookshelf" && $parts[1] === "search") {
+if (!empty($parts) && $parts[0] === "audiobookshelf" && ($parts[1] ?? null) === "search") {
 
     // Authentication if key is set (otherwise open)
     if (AUDIOBOOKSHELF_KEY !='abs'){
@@ -586,7 +599,7 @@ if (!empty($parts) && $parts[0] === "audiobookshelf" && $parts[1] === "search") 
 
     // Detect ISBN (numbers only, 10 or 13 digits)
     if (isValidISBN($query)) {
-        $result = findByField($dataSource, "isbn", $query);
+        $result = firstIdentifierMatch($dataSource, "isbn", $query);
 
         if ($result) {
             outputABSResult([$result]);
@@ -596,7 +609,7 @@ if (!empty($parts) && $parts[0] === "audiobookshelf" && $parts[1] === "search") 
 
     // Detect ASIN (alphanumeric, exactly 10 chars)
     if (preg_match("/^[A-Za-z0-9]{10}$/", $query)) {
-        $result = findByField($dataSource, "asin", $query);
+        $result = firstIdentifierMatch($dataSource, "asin", $query);
 
         if ($result) {
             outputABSResult([$result]);

@@ -12,6 +12,9 @@ services:
       # Audiobookshelf API key (use "abs" for no authentication)
       - AUDIOBOOKSHELF_KEY=abs
 
+      # Use the source's explicitly credited narrators instead of the legacy cast
+      # - AUDIOBOOKSHELF_NARRATORS=explicit
+
       # Enable/disable rate limiting
       - LOW_BANDWIDTH_LIMIT_ENABLE=true
 
