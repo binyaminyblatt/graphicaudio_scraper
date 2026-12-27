@@ -107,7 +107,7 @@ function separators({ raw, links }) {
   const out = [];
   let link = 0;
   let depth = 0;
-  for (const match of raw.matchAll(/[();,\n]|\b(?:also\s+with|narrated\s+by|with|and|as)\b|\s&\s/gi)) {
+  for (const match of raw.matchAll(/[();,\n]|\b(?:also\s+with|narrated\s+by|(?:with\s+)?additional\s+performances\s+by|featuring|with|and|as)\b|\s&\s/gi)) {
     while (links[link]?.end <= match.index) link++;
     if (links[link]?.start <= match.index && match.index < links[link].end) continue;
     const token = cleanText(match[0])?.toLowerCase() ?? "\n";
@@ -117,6 +117,11 @@ function separators({ raw, links }) {
       depth--;
     } else if (!depth) {
       let start = match.index;
+      // In “A as X, and B as Y” the Oxford comma and conjunction
+      // form one boundary. A separate comma suggests a trailing orphan role.
+      if (token === "and" && out.at(-1)?.token === "," && !raw.slice(out.at(-1).end, start).trim()) {
+        start = out.pop().start;
+      }
       if (clauseSeparators.has(token) && token !== ";" && token !== "\n") {
         while (start > 0 && /[ \t]/.test(raw[start - 1])) start--;
         if (/[.,]/.test(raw[start - 1] ?? "") && !links.some(link => link.end === start)) start--;
@@ -129,13 +134,19 @@ function separators({ raw, links }) {
 }
 
 const listSeparators = new Set([",", "and", "&"]);
-const clauseSeparators = new Set(["with", "also with", ";", "\n", "narrated by"]);
+const supportingIntroductions = new Set(["also with", "featuring", "with additional performances by", "additional performances by"]);
+const clauseSeparators = new Set(["with", ...supportingIntroductions, ";", "\n", "narrated by"]);
 const explicitNarrator = /^(?:the )?narrator$/i;
 
 function span(source, start, end) {
   const value = cleanText(source.raw.slice(start, end));
   if (!value || !/[\p{L}\p{N}]/u.test(value)) return null;
   if (source.links.filter(link => link.start < end && link.end > start && cleanText(source.raw.slice(Math.max(start, link.start), Math.min(end, link.end)))).length > 1) return null;
+  // A full stop outside the final link is sentence punctuation, not
+  // part of the spelling. Preserve linked initials and suffixes such as Jr.
+  if (value.endsWith(".") && source.links.some(link => link.end <= end && link.end > start && source.raw.slice(link.end, end).trim() === ".")) {
+    return value.slice(0, -1).trimEnd();
+  }
   return value;
 }
 
@@ -231,7 +242,10 @@ function parseRows(sources) {
         let support = key === "also with" || key === "also starring";
         for (const [i, t] of tokens.entries()) {
           if (!clauseSeparators.has(t.token)) continue;
-          if (t.token === "with") {
+          // A new sentence or a semicolon introduces a supporting list.
+          // Bare “with” may instead belong to a character (“Dragon with Wings”).
+          const startsList = t.token === "with" && (source.raw[t.start] === "." || !source.raw.slice(start, t.start).trim());
+          if (t.token === "with" && !startsList) {
             const close = tokens.findIndex((next, j) => j > i && clauseSeparators.has(next.token));
             const hasPair = tokens.slice(i + 1, close < 0 ? undefined : close).some(next => next.token === "as");
             if (!hasPair) {
@@ -247,7 +261,7 @@ function parseRows(sources) {
           start = t.end;
           from = i + 1;
           narrator = t.token === "narrated by";
-          support ||= t.token === "also with";
+          support = startsList || supportingIntroductions.has(t.token);
         }
         performerClause(source, start, source.raw.length, tokens.slice(from), narrator, support, add, review);
       } else {

@@ -134,6 +134,27 @@ test("explicit narration applies to all pairs within the narrated clause, not th
   assert.deepEqual(labelled.creditReview, []);
 });
 
+test("sentence introductions and Oxford commas separate roles from the supporting cast", () => {
+  const tag = name => `<a class="credit">${name}</a>`;
+  const row = `Narrated by ${tag("Jo Park")} as ${tag("Rain")}. Featuring ${tag("Sol Yu")} as ${tag("Cloud")}, and ${tag("Lin Grey")} as ${tag("Mist")}`;
+  for (const cue of [". With additional performances by", ". With Additional performances by", ". Also with", ". With", "; with"]) {
+    const output = starring(`${row}${cue} ${tag("A. May")}, ${tag("Kit East")}, and ${tag("J. West Jr.")}.`);
+    assert.deepEqual(output.creditReview, []);
+    assert.deepEqual(output.credits, [
+      credit(0, "performer", "Jo Park", { characters: ["Rain"], narrator: true }),
+      credit(0, "performer", "Sol Yu", { characters: ["Cloud"] }),
+      credit(0, "performer", "Lin Grey", { characters: ["Mist"] }),
+      credit(0, "performer", "A. May"), credit(0, "performer", "Kit East"), credit(0, "performer", "J. West Jr."),
+    ]);
+    assert.deepEqual(output.cast, ["Jo Park", "Rain", "Sol Yu", "Cloud", "Lin Grey", "Mist", "A. May", "Kit East", "J. West Jr."]);
+  }
+  const multiple = starring("Narrated by Lee as Rain, Wind, and Snow, and Kim as Bell. Featuring Ari as Storm");
+  assert.deepEqual(multiple.creditReview, []);
+  assert.deepEqual(multiple.credits[0].characters, ["Rain", "Wind", "Snow"]);
+  assert.equal(multiple.credits[1].narrator, true);
+  assert.equal(multiple.credits[2].narrator, undefined);
+});
+
 test("archive table preserves rows and historical cast projection separately", () => {
   const { product, report } = archived(`<div class="episode-name">2 : Dusklight (2 of 2)</div>
     <table id="product-attribute-specs-table">
