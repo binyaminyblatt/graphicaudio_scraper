@@ -24,7 +24,7 @@ const catalogUrls = [
   "https://web.archive.org/web/20140720100944/http://www.graphicaudio.net/our-productions/authors/a-e/don-pendleton.html",
   "https://web.archive.org/web/20191217052259/http://www.graphicaudio.net/our-productions/authors/a-e/don-pendleton.html",
   "https://web.archive.org/web/20211118235432/http://www.graphicaudio.net/our-productions/authors/a-e/don-pendleton.html",
-
+  "https://web.archive.org/web/20140630122116/http://www.graphicaudio.net/our-productions/series/demon-wars-saga.html",
 ];
 const singleProductUrls = [
   ["https://web.archive.org/web/20170216010540/http://www.graphicaudio.net/peacer-unmasked.html", {"cover": "https://web.archive.org/web/20170422213306im_/http://www.graphicaudio.net/media/catalog/product/cache/1/small_image/265x/9df78eab33525d08d6e5fb8d27136e95/p/e/peacer00.jpg"}],
@@ -37,6 +37,7 @@ const singleProductUrls = [
   ['https://web.archive.org/web/20170913045414/http://www.graphicaudio.net/planet-hulk.html', {}],
   ['https://web.archive.org/web/20170913045449/http://www.graphicaudio.net/the-ultimates-against-all-enemies.html', {}],
   ['https://web.archive.org/web/20170915025824/http://www.graphicaudio.net/the-ultimates-tomorrow-men.html', {}],
+  ['https://web.archive.org/web/20170618023522/http://www.graphicaudio.net:80/the-trail-west.html', {}],
 ];
 
 const httpsAgent = new https.Agent({
